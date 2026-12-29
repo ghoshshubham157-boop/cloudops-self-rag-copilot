@@ -10,8 +10,8 @@ DOCUMENTS_DIR = ROOT / "documents"
 def main():
     s = get_settings()
 
-    if not s.openai_api_key:
-        raise RuntimeError("OPENAI_API_KEY is missing. Add it to your .env file.")
+    if not s.google_api_key:
+        raise RuntimeError("GOOGLE_API_KEY is missing. Add it to your .env file.")
     if not s.pinecone_api_key:
         raise RuntimeError("PINECONE_API_KEY is missing. Add it to your .env file.")
 

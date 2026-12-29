@@ -58,7 +58,7 @@ class QueryRewrite(BaseModel):
 def _llm():
     s = get_settings()
     if not s.openai_api_key:
-        raise RuntimeError("OPENAI_API_KEY is not configured")
+        raise RuntimeError("GROQ_API_KEY is not configured")
     return ChatGroq(
         api_key=s.openai_api_key,
         model=s.openai_model,
