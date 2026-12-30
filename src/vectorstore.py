@@ -12,7 +12,7 @@ def get_embeddings():
     if not s.google_api_key:
         raise RuntimeError("GOOGLE_API_KEY is not configured")
     return GoogleGenerativeAIEmbeddings(
-        api_key=s.openai_api_key,
+        api_key=s.google_api_key,
         model=s.embedding_model,
         dimensions=s.embedding_dimension,
     )
