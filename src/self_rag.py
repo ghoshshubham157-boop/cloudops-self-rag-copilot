@@ -40,20 +40,16 @@ class RAGState(TypedDict, total=False):
 class RetrieveDecision(BaseModel):
     should_retrieve: bool
 
-
 class RelevanceDecision(BaseModel):
     is_relevant: bool
-
 
 class SupportDecision(BaseModel):
     status: Literal["fully_supported", "partially_supported", "no_support"]
     evidence: List[str] = Field(default_factory=list)
 
-
 class UsefulnessDecision(BaseModel):
     status: Literal["useful", "not_useful"]
     reason: str
-
 
 class QueryRewrite(BaseModel):
     query: str
@@ -88,6 +84,8 @@ def _format_context(docs: List[Document]) -> str:
     return "\n\n---\n\n".join(blocks)
 
 
+
+
 def _memory_text(state: RAGState, limit: int = 4) -> str:
     items = state.get("memory") or []
     return "\n\n".join(items[-limit:]) if items else "No previous conversation context."
@@ -99,11 +97,10 @@ def contextualize_question(state: RAGState):
     if not state.get("memory"):
         return {"question": user_question, "trace": _trace(state, "Memory: new incident session")}
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """Rewrite the newest user message as a standalone cloud-operations question using the previous conversation only when needed. Preserve service names, symptoms, errors, and constraints. If the message already stands alone, return it unchanged. Do not answer the question.
-Return only valid JSON with this exact shape: {{"query": "standalone question"}}."""),
+        ("system", "Rewrite the newest user message as a standalone cloud-operations question using the previous conversation only when needed. Preserve service names, symptoms, errors, and constraints. If the message already stands alone, return it unchanged. Do not answer the question."),
         ("human", "Previous conversation:\n{history}\n\nNewest message:\n{question}"),
     ])
-    out = _llm().with_structured_output(QueryRewrite, method="json_mode").invoke(
+    out = _llm().with_structured_output(QueryRewrite).invoke(
         prompt.format_messages(history=history, question=user_question)
     )
     return {"question": out.query, "trace": _trace(state, f"Memory contextualized question: {out.query}")}
@@ -119,13 +116,10 @@ def commit_memory(state: RAGState):
 
 def decide_retrieval(state: RAGState):
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """You decide whether the question needs retrieval. Choose true for cloud operations, production incidents, service runbooks, deployment procedures, infrastructure behavior, troubleshooting steps, specific/current technical facts, or whenever evidence is needed. Choose false only for generic technical explanations that can safely be answered from general knowledge. If unsure choose true.
-Return only valid JSON with this exact shape: {"should_retrieve": true} or {"should_retrieve": false}."""),
+        ("system", "You decide whether the question needs retrieval. Choose true for cloud operations, production incidents, service runbooks, deployment procedures, infrastructure behavior, troubleshooting steps, specific/current technical facts, or whenever evidence is needed. Choose false only for generic technical explanations that can safely be answered from general knowledge. If unsure choose true."),
         ("human", "Question: {question}"),
     ])
-    out = _llm().with_structured_output(
-        RetrieveDecision, method="json_mode"
-    ).invoke(prompt.format_messages(question=state["question"]))
+    out = _llm().with_structured_output(RetrieveDecision).invoke(prompt.format_messages(question=state["question"]))
     return {"need_retrieval": out.should_retrieve, "trace": _trace(state, f"Retrieval decision: {out.should_retrieve}")}
 
 
@@ -152,13 +146,10 @@ def retrieve_internal(state: RAGState):
 
 def grade_relevance(state: RAGState):
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """Judge relevance at the topic/evidence level. A document is relevant when it contains information useful for answering the user's question. Do not require the exact final answer. Be strict about unrelated content.
-Return only valid JSON with this exact shape: {"is_relevant": true} or {"is_relevant": false}."""),
+        ("system", "Judge relevance at the topic/evidence level. A document is relevant when it contains information useful for answering the user's question. Do not require the exact final answer. Be strict about unrelated content."),
         ("human", "Question:\n{question}\n\nDocument:\n{document}"),
     ])
-    grader = _llm().with_structured_output(
-        RelevanceDecision, method="json_mode"
-    )
+    grader = _llm().with_structured_output(RelevanceDecision)
     relevant = []
     for d in state.get("docs", []):
         try:
@@ -186,25 +177,19 @@ def route_after_relevance(state: RAGState) -> Literal["generate", "rewrite_inter
 
 def rewrite_internal_query(state: RAGState):
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """Rewrite the operations question for semantic vector retrieval over internal cloud runbooks, SOPs, postmortems, architecture notes, and troubleshooting documents. Use 6-18 words, preserve service names and error symptoms, add useful operations keywords, remove filler, and do not answer.
-Return only valid JSON with this exact shape: {"query": "search query"}."""),
+        ("system", "Rewrite the operations question for semantic vector retrieval over internal cloud runbooks, SOPs, postmortems, architecture notes, and troubleshooting documents. Use 6-18 words, preserve service names and error symptoms, add useful operations keywords, remove filler, and do not answer."),
         ("human", "Question: {question}\nPrevious query: {previous}"),
     ])
-    out = _llm().with_structured_output(
-        QueryRewrite, method="json_mode"
-    ).invoke(prompt.format_messages(question=state["question"], previous=state.get("retrieval_query", "")))
+    out = _llm().with_structured_output(QueryRewrite).invoke(prompt.format_messages(question=state["question"], previous=state.get("retrieval_query", "")))
     return {"retrieval_query": out.query, "retrieval_rewrites": state.get("retrieval_rewrites", 0)+1, "docs": [], "relevant_docs": [], "trace": _trace(state, f"Rewrote internal query: {out.query}")}
 
 
 def rewrite_web_query(state: RAGState):
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """Rewrite the question into a concise internet search query of 6-14 words. Preserve important entities. Add recency wording when the question asks for latest/current/today. Do not answer.
-Return only valid JSON with this exact shape: {"query": "web search query"}."""),
+        ("system", "Rewrite the question into a concise internet search query of 6-14 words. Preserve important entities. Add recency wording when the question asks for latest/current/today. Do not answer."),
         ("human", "Question: {question}\nPrevious web query: {previous}"),
     ])
-    out = _llm().with_structured_output(
-        QueryRewrite, method="json_mode"
-    ).invoke(prompt.format_messages(question=state["question"], previous=state.get("web_query", "")))
+    out = _llm().with_structured_output(QueryRewrite).invoke(prompt.format_messages(question=state["question"], previous=state.get("web_query", "")))
     return {"web_query": out.query, "web_rewrites": state.get("web_rewrites", 0)+1, "docs": [], "relevant_docs": [], "trace": _trace(state, f"Prepared internet search query: {out.query}")}
 
 
@@ -237,13 +222,10 @@ def generate_from_context(state: RAGState):
 
 def check_support(state: RAGState):
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """Verify whether every meaningful claim in the answer is supported by the supplied evidence. Return fully_supported only when all important claims are grounded; partially_supported when some claims are grounded but some are not; no_support when key claims are unsupported. Evidence excerpts should be short.
-Return only valid JSON with this exact shape: {"status": "fully_supported", "evidence": ["short evidence excerpt"]}. The status must be one of "fully_supported", "partially_supported", or "no_support". The evidence value must be a JSON array of strings."""),
+        ("system", "Verify whether every meaningful claim in the answer is supported by the supplied evidence. Return fully_supported only when all important claims are grounded; partially_supported when some claims are grounded but some are not; no_support when key claims are unsupported. Evidence excerpts should be short."),
         ("human", "Question:\n{question}\n\nAnswer:\n{answer}\n\nEvidence:\n{context}"),
     ])
-    out = _llm().with_structured_output(
-        SupportDecision, method="json_mode"
-    ).invoke(prompt.format_messages(question=state["question"], answer=state.get("answer", ""), context=state.get("context", "")))
+    out = _llm().with_structured_output(SupportDecision).invoke(prompt.format_messages(question=state["question"], answer=state.get("answer", ""), context=state.get("context", "")))
     return {"support_status": out.status, "evidence": out.evidence, "trace": _trace(state, f"Support check: {out.status}")}
 
 
@@ -266,13 +248,10 @@ def revise_answer(state: RAGState):
 
 def check_usefulness(state: RAGState):
     prompt = ChatPromptTemplate.from_messages([
-        ("system", """Judge only whether the answer directly addresses the user's question. Do not re-grade factual grounding. Return useful or not_useful and a one-line reason.
-Return only valid JSON with this exact shape: {"status": "useful", "reason": "one-line reason"}. The status must be either "useful" or "not_useful"."""),
+        ("system", "Judge only whether the answer directly addresses the user's question. Do not re-grade factual grounding. Return useful or not_useful and a one-line reason."),
         ("human", "Question:\n{question}\n\nAnswer:\n{answer}"),
     ])
-    out = _llm().with_structured_output(
-        UsefulnessDecision, method="json_mode"
-    ).invoke(prompt.format_messages(question=state["question"], answer=state.get("answer", "")))
+    out = _llm().with_structured_output(UsefulnessDecision).invoke(prompt.format_messages(question=state["question"], answer=state.get("answer", "")))
     return {"usefulness": out.status, "use_reason": out.reason, "trace": _trace(state, f"Usefulness check: {out.status}")}
 
 
@@ -358,7 +337,6 @@ def _sources(docs: List[Document]):
 
 
 _graph = None
-
 
 def run_self_rag(question: str, thread_id: str) -> dict:
     global _graph
