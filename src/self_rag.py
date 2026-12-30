@@ -100,7 +100,7 @@ def contextualize_question(state: RAGState):
         return {"question": user_question, "trace": _trace(state, "Memory: new incident session")}
     prompt = ChatPromptTemplate.from_messages([
         ("system", """Rewrite the newest user message as a standalone cloud-operations question using the previous conversation only when needed. Preserve service names, symptoms, errors, and constraints. If the message already stands alone, return it unchanged. Do not answer the question.
-Return only valid JSON with this exact shape: {"query": "standalone question"}."""),
+Return only valid JSON with this exact shape: {{"query": "standalone question"}}."""),
         ("human", "Previous conversation:\n{history}\n\nNewest message:\n{question}"),
     ])
     out = _llm().with_structured_output(QueryRewrite, method="json_mode").invoke(
