@@ -40,29 +40,43 @@ class RAGState(TypedDict, total=False):
 class RetrieveDecision(BaseModel):
     should_retrieve: bool
 
+
 class RelevanceDecision(BaseModel):
     is_relevant: bool
+
 
 class SupportDecision(BaseModel):
     status: Literal["fully_supported", "partially_supported", "no_support"]
     evidence: List[str] = Field(default_factory=list)
 
+
 class UsefulnessDecision(BaseModel):
     status: Literal["useful", "not_useful"]
     reason: str
+
 
 class QueryRewrite(BaseModel):
     query: str
 
 
 def _llm():
-    s = get_settings()
-    if not s.groq_api_key:
-        raise RuntimeError("GROQ_API_KEY is not configured")
+    """
+    Create the Groq chat model.
+
+    Set GROQ_API_KEY in your .env file or environment.
+    GPT-OSS 120B supports Groq's native JSON-schema structured output.
+    """
     return ChatGroq(
-        api_key=s.groq_api_key,
-        model=s.groq_model,
+        model="openai/gpt-oss-120b",
         temperature=0,
+    )
+
+
+def _structured_llm(schema):
+    """Return a Groq model configured for native JSON-schema output."""
+    return _llm().with_structured_output(
+        schema,
+        method="json_schema",
     )
 
 
@@ -84,8 +98,6 @@ def _format_context(docs: List[Document]) -> str:
     return "\n\n---\n\n".join(blocks)
 
 
-
-
 def _memory_text(state: RAGState, limit: int = 4) -> str:
     items = state.get("memory") or []
     return "\n\n".join(items[-limit:]) if items else "No previous conversation context."
@@ -100,7 +112,7 @@ def contextualize_question(state: RAGState):
         ("system", "Rewrite the newest user message as a standalone cloud-operations question using the previous conversation only when needed. Preserve service names, symptoms, errors, and constraints. If the message already stands alone, return it unchanged. Do not answer the question."),
         ("human", "Previous conversation:\n{history}\n\nNewest message:\n{question}"),
     ])
-    out = _llm().with_structured_output(QueryRewrite).invoke(
+    out = _structured_llm(QueryRewrite).invoke(
         prompt.format_messages(history=history, question=user_question)
     )
     return {"question": out.query, "trace": _trace(state, f"Memory contextualized question: {out.query}")}
@@ -119,7 +131,9 @@ def decide_retrieval(state: RAGState):
         ("system", "You decide whether the question needs retrieval. Choose true for cloud operations, production incidents, service runbooks, deployment procedures, infrastructure behavior, troubleshooting steps, specific/current technical facts, or whenever evidence is needed. Choose false only for generic technical explanations that can safely be answered from general knowledge. If unsure choose true."),
         ("human", "Question: {question}"),
     ])
-    out = _llm().with_structured_output(RetrieveDecision).invoke(prompt.format_messages(question=state["question"]))
+    out = _structured_llm(RetrieveDecision).invoke(
+        prompt.format_messages(question=state["question"])
+    )
     return {"need_retrieval": out.should_retrieve, "trace": _trace(state, f"Retrieval decision: {out.should_retrieve}")}
 
 
@@ -149,11 +163,16 @@ def grade_relevance(state: RAGState):
         ("system", "Judge relevance at the topic/evidence level. A document is relevant when it contains information useful for answering the user's question. Do not require the exact final answer. Be strict about unrelated content."),
         ("human", "Question:\n{question}\n\nDocument:\n{document}"),
     ])
-    grader = _llm().with_structured_output(RelevanceDecision)
+    grader = _structured_llm(RelevanceDecision)
     relevant = []
     for d in state.get("docs", []):
         try:
-            decision = grader.invoke(prompt.format_messages(question=state["question"], document=d.page_content[:7000]))
+            decision = grader.invoke(
+                prompt.format_messages(
+                    question=state["question"],
+                    document=d.page_content[:7000],
+                )
+            )
             if decision.is_relevant:
                 relevant.append(d)
         except Exception:
@@ -180,7 +199,12 @@ def rewrite_internal_query(state: RAGState):
         ("system", "Rewrite the operations question for semantic vector retrieval over internal cloud runbooks, SOPs, postmortems, architecture notes, and troubleshooting documents. Use 6-18 words, preserve service names and error symptoms, add useful operations keywords, remove filler, and do not answer."),
         ("human", "Question: {question}\nPrevious query: {previous}"),
     ])
-    out = _llm().with_structured_output(QueryRewrite).invoke(prompt.format_messages(question=state["question"], previous=state.get("retrieval_query", "")))
+    out = _structured_llm(QueryRewrite).invoke(
+        prompt.format_messages(
+            question=state["question"],
+            previous=state.get("retrieval_query", ""),
+        )
+    )
     return {"retrieval_query": out.query, "retrieval_rewrites": state.get("retrieval_rewrites", 0)+1, "docs": [], "relevant_docs": [], "trace": _trace(state, f"Rewrote internal query: {out.query}")}
 
 
@@ -189,7 +213,12 @@ def rewrite_web_query(state: RAGState):
         ("system", "Rewrite the question into a concise internet search query of 6-14 words. Preserve important entities. Add recency wording when the question asks for latest/current/today. Do not answer."),
         ("human", "Question: {question}\nPrevious web query: {previous}"),
     ])
-    out = _llm().with_structured_output(QueryRewrite).invoke(prompt.format_messages(question=state["question"], previous=state.get("web_query", "")))
+    out = _structured_llm(QueryRewrite).invoke(
+        prompt.format_messages(
+            question=state["question"],
+            previous=state.get("web_query", ""),
+        )
+    )
     return {"web_query": out.query, "web_rewrites": state.get("web_rewrites", 0)+1, "docs": [], "relevant_docs": [], "trace": _trace(state, f"Prepared internet search query: {out.query}")}
 
 
@@ -213,10 +242,13 @@ def web_search(state: RAGState):
 def generate_from_context(state: RAGState):
     context = _format_context(state.get("relevant_docs", []))
     prompt = ChatPromptTemplate.from_messages([
-        ("system", "You are CloudOps Sentinel, an enterprise cloud operations and incident-response copilot. Answer using only the supplied evidence. Prefer private runbooks, SOPs, architecture notes, and postmortems when present. If the evidence comes from the web, clearly label it as external guidance and never present it as an organization-specific procedure. Do not invent infrastructure facts, credentials, commands, or incident history. Provide concise, actionable troubleshooting guidance and preserve any cautions contained in the evidence."),
+        ("system", """You are CloudOps Sentinel, an enterprise cloud operations and incident-response copilot. Answer using only the supplied evidence. Prefer private runbooks, SOPs, architecture notes, and postmortems when present. If the evidence comes from the web, clearly label it as external guidance and never present it as an organization-specific procedure. Do not invent infrastructure facts, credentials, commands, or incident history.
+Provide concise, actionable troubleshooting guidance and preserve any cautions contained in the evidence."""),
         ("human", "Question:\n{question}\n\nEvidence:\n{context}"),
     ])
-    ans = _llm().invoke(prompt.format_messages(question=state["question"], context=context)).content
+    ans = _llm().invoke(
+        prompt.format_messages(question=state["question"], context=context)
+    ).content
     return {"answer": ans, "context": context, "support_retries": 0, "trace": _trace(state, f"Generated answer from {state.get('source_mode','')} evidence")}
 
 
@@ -225,7 +257,13 @@ def check_support(state: RAGState):
         ("system", "Verify whether every meaningful claim in the answer is supported by the supplied evidence. Return fully_supported only when all important claims are grounded; partially_supported when some claims are grounded but some are not; no_support when key claims are unsupported. Evidence excerpts should be short."),
         ("human", "Question:\n{question}\n\nAnswer:\n{answer}\n\nEvidence:\n{context}"),
     ])
-    out = _llm().with_structured_output(SupportDecision).invoke(prompt.format_messages(question=state["question"], answer=state.get("answer", ""), context=state.get("context", "")))
+    out = _structured_llm(SupportDecision).invoke(
+        prompt.format_messages(
+            question=state["question"],
+            answer=state.get("answer", ""),
+            context=state.get("context", ""),
+        )
+    )
     return {"support_status": out.status, "evidence": out.evidence, "trace": _trace(state, f"Support check: {out.status}")}
 
 
@@ -242,7 +280,13 @@ def revise_answer(state: RAGState):
         ("system", "Rewrite the answer so every factual claim is directly supported by the provided evidence. Remove unsupported interpretation and speculation. Still answer the question naturally; do not mention this verification process."),
         ("human", "Question:\n{question}\n\nCurrent answer:\n{answer}\n\nEvidence:\n{context}"),
     ])
-    ans = _llm().invoke(prompt.format_messages(question=state["question"], answer=state.get("answer", ""), context=state.get("context", ""))).content
+    ans = _llm().invoke(
+        prompt.format_messages(
+            question=state["question"],
+            answer=state.get("answer", ""),
+            context=state.get("context", ""),
+        )
+    ).content
     return {"answer": ans, "support_retries": state.get("support_retries", 0)+1, "trace": _trace(state, "Revised answer for grounding")}
 
 
@@ -251,7 +295,12 @@ def check_usefulness(state: RAGState):
         ("system", "Judge only whether the answer directly addresses the user's question. Do not re-grade factual grounding. Return useful or not_useful and a one-line reason."),
         ("human", "Question:\n{question}\n\nAnswer:\n{answer}"),
     ])
-    out = _llm().with_structured_output(UsefulnessDecision).invoke(prompt.format_messages(question=state["question"], answer=state.get("answer", "")))
+    out = _structured_llm(UsefulnessDecision).invoke(
+        prompt.format_messages(
+            question=state["question"],
+            answer=state.get("answer", ""),
+        )
+    )
     return {"usefulness": out.status, "use_reason": out.reason, "trace": _trace(state, f"Usefulness check: {out.status}")}
 
 
@@ -288,27 +337,25 @@ def build_graph():
     g.add_node("usefulness", check_usefulness)
     g.add_node("no_answer", no_answer)
     g.add_node("commit_memory", commit_memory)
-
     g.add_edge(START, "contextualize")
     g.add_edge("contextualize", "decide_retrieval")
-    g.add_conditional_edges("decide_retrieval", route_after_decide, {"direct":"direct", "retrieve":"retrieve"})
+    g.add_conditional_edges("decide_retrieval", route_after_decide, {"direct": "direct", "retrieve": "retrieve"})
     g.add_edge("direct", "commit_memory")
     g.add_edge("retrieve", "grade")
     g.add_conditional_edges("grade", route_after_relevance, {
-        "generate":"generate", "rewrite_internal":"rewrite_internal", "rewrite_web":"rewrite_web", "no_answer":"no_answer"
+        "generate": "generate", "rewrite_internal": "rewrite_internal", "rewrite_web": "rewrite_web", "no_answer": "no_answer"
     })
     g.add_edge("rewrite_internal", "retrieve")
     g.add_edge("rewrite_web", "web_search")
     g.add_edge("web_search", "grade")
     g.add_edge("generate", "support")
-    g.add_conditional_edges("support", route_after_support, {"usefulness":"usefulness", "revise":"revise"})
+    g.add_conditional_edges("support", route_after_support, {"usefulness": "usefulness", "revise": "revise"})
     g.add_edge("revise", "support")
     g.add_conditional_edges("usefulness", route_after_usefulness, {
-        "end":"commit_memory", "rewrite_internal":"rewrite_internal", "rewrite_web":"rewrite_web", "no_answer":"no_answer"
+        "end": "commit_memory", "rewrite_internal": "rewrite_internal", "rewrite_web": "rewrite_web", "no_answer": "no_answer"
     })
     g.add_edge("no_answer", "commit_memory")
     g.add_edge("commit_memory", END)
-
     db_path = Path(__file__).resolve().parents[1] / "data" / "langgraph_memory.sqlite"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
@@ -338,6 +385,7 @@ def _sources(docs: List[Document]):
 
 _graph = None
 
+
 def run_self_rag(question: str, thread_id: str) -> dict:
     global _graph
     if _graph is None:
@@ -363,9 +411,12 @@ def run_self_rag(question: str, thread_id: str) -> dict:
         "used_web_search": False,
         "trace": [],
     }
-    result = _graph.invoke(initial, config={"configurable": {"thread_id": thread_id}, "recursion_limit": 60})
+    result = _graph.invoke(
+        initial,
+        config={"configurable": {"thread_id": thread_id}, "recursion_limit": 60},
+    )
     mode = result.get("source_mode", "none")
-    route = {"internal":"Private Runbooks", "web":"Internet Search", "direct":"General Knowledge", "none":"No Reliable Evidence"}.get(mode, mode)
+    route = {"internal": "Private Runbooks", "web": "Internet Search", "direct": "General Knowledge", "none": "No Reliable Evidence"}.get(mode, mode)
     return {
         "answer": result.get("answer", ""),
         "route": route,
